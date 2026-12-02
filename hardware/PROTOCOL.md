@@ -1,5 +1,15 @@
 # Enlace Pokédex ↔ Arduino, versión 1
 
+## Canal BLE disponible en v0.12
+
+`BleArduinoChannel` implementa el canal GATT de Android y `hardware/PokedexUnoR4` el firmware para UNO R4 WiFi. Consultar su README para pines y vinculación. Se conservan los mensajes de versión 1. La app exige vinculación Android y una lectura de característica protegida por cifrado antes de habilitar datos. El firmware permite nuevas vinculaciones mediante pulsación física y confirmación del código en LCD/USB y Android.
+
+Servicio `6e400001-b5a3-f393-e0a9-e50e24dcca9e`; RX `6e400002-…` (write con respuesta), TX `6e400003-…` (notify) y comprobación cifrada `6e400004-…` (read, byte 1). Todas usan el mismo sufijo completo del servicio. Se fragmenta a 20 bytes para funcionar con MTU 23. El tiempo inicial permite hasta 90 segundos para vincular; una vez enviada una orden, el límite para recibir ACK sigue siendo cinco segundos. Solo hay un snapshot en vuelo; los cambios posteriores se agrupan en el último estado solicitado.
+
+El nuevo mensaje opcional `joystick` contiene `v`, `session`, `seq`, `x`, `y` y `pressed`. X/Y son enteros 0–4095. La app lo muestra únicamente para una sesión y secuencia actuales, activa y confirmada. El dispositivo anuncia `display/buttons/knob=true`, `audio/leds=false`; no declara salidas físicas que no estén implementadas. La LCD conserva la privacidad de las fichas ocultas.
+
+La validación por radio y las pruebas de hardware permanecen pendientes. La especificación de mensajes de UA2 se conserva para que el simulador y la placa compartan el modelo de datos.
+
 La app coordina el estado. El Arduino aplica salidas y comunica acciones de sus entradas. El simulador ejecuta este mismo intercambio. El reconocimiento y la base de datos siguen en el PC; el Arduino no recibe credenciales de usuarios ni ejecuta el modelo.
 
 ## Código preparado
@@ -10,7 +20,7 @@ La app coordina el estado. El Arduino aplica salidas y comunica acciones de sus 
 - `FramedArduinoTransport`: JSON UTF-8 delimitado por salto de línea, con reensamblado de paquetes, límite de 4096 bytes y rechazo de UTF-8 inválido.
 - `ArduinoChannel`: interfaz para el canal Wi-Fi/BLE/USB que se elija. `write` debe preservar el orden y fragmentar según el límite del transporte; `open` entrega fragmentos arbitrarios y avisa al perder la conexión; `close` es idempotente. La apertura y escritura deben hacer su trabajo de E/S fuera del hilo de la interfaz, sin bloquearlo. Al reiniciarse la placa, el adaptador debe cerrar/reabrir el enlace para obtener una nueva sesión y reiniciar sus contadores.
 
-Al disponer del hardware, sustituir `UnavailableArduinoTransport()` en `PokedexModel` por `FramedArduinoTransport(canal)` con un `dispatch` que publique en el hilo principal de Android, por ejemplo mediante `Handler(Looper.getMainLooper()).post(action)`. El canal debe comprobar la identidad del dispositivo antes de entregar datos y solicitar los permisos de Android que correspondan. No abrir sockets sin autenticar ni reutilizar la clave de los usuarios del PC. El identificador `session` evita respuestas viejas: **no es una credencial de seguridad**.
+`PokedexModel` conecta `BleArduinoChannel` mediante `FramedArduinoTransport`, con callbacks en el hilo principal. El canal solicita permisos, vincula el dispositivo elegido por el usuario y comprueba la característica cifrada antes de entregar datos. No reutiliza la clave de los usuarios del PC. El identificador `session` evita respuestas viejas: **no es una credencial de seguridad**.
 
 ## Mensajes
 
@@ -67,10 +77,9 @@ Un ACK confirma la aplicación del snapshot a las capacidades anunciadas; no dem
 
 Filtrar rebotes de botones en el firmware y enviar la perilla solo cuando cambie su valor normalizado, con una frecuencia limitada. La interfaz de la app utiliza el mismo formato.
 
-## Pendiente al recibir los componentes
+## Validación física pendiente
 
-1. Confirmar placa, pantalla, módulo de audio, botones/perilla y alimentación. No se asignaron pines ni se copiaron contraseñas del sketch anterior.
-2. Elegir el enlace y completar `ArduinoChannel`, sus permisos y su autenticación.
-3. Implementar el receptor de estos mensajes en el firmware. Añadir controladores de pantalla, LEDs y audio; anunciar sus capacidades reales. No hay todavía un firmware físico compilado o probado.
-4. Preparar imágenes locales para la resolución/memoria de la pantalla, referidas por número; una pantalla de texto mostrará nombre/número. Elegir reproducción pregrabada, síntesis u otro mecanismo según el módulo de voz.
-5. Validar ida y vuelta, rebotes, eventos simultáneos, límites de volumen, pérdida de enlace, recuperación, privacidad de fichas ocultas y ausencia de repeticiones de voz. El contrato de mensajes permite hacer esto sin cambiar el modelo de datos ni las pantallas principales de la app.
+1. Seguir el montaje de la LCD NDS1602A V2 paralela descrito en `PokedexUnoR4/MONTAJE_PROTOBOARD.md`. La placa corresponde al diseño UNO R4 WiFi; el módulo ESP32-S3 actúa como radio.
+2. Cargar el sketch en la placa y comprobar contraste, lectura de ejes y pulsador. El firmware anuncia solo LCD, botones y control de volumen; la voz sigue en el celular.
+3. Validar vinculación, rechazo de códigos distintos, enlace cifrado y reconexión después de reiniciar la placa.
+4. Validar ida y vuelta, rebotes, eventos simultáneos, límites de volumen, pérdida de enlace, cancelación manual, privacidad de fichas ocultas y ausencia de repeticiones de voz en dos celulares físicos.

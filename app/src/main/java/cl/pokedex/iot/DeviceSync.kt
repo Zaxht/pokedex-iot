@@ -40,6 +40,9 @@ data class DeviceCapabilities(val display: Boolean, val audio: Boolean, val leds
 
 enum class DeviceAction { NEXT, PREVIOUS, SCAN, FRIENDS, SPEAK, LED, SOUND, VOLUME }
 data class DeviceInput(val action: DeviceAction, val value: Int = 0)
+data class JoystickReading(val x: Int, val y: Int, val pressed: Boolean) {
+    init { require(x in 0..4095 && y in 0..4095) }
+}
 data class DeviceState(
     val simulated: Boolean = true, val connected: Boolean = false,
     val confirmed: DeviceSnapshot? = null, val pending: Boolean = false,
@@ -50,6 +53,7 @@ data class DeviceState(
 /** Un frame JSON por mensaje. El adaptador real debe autenticar el enlace y entregar callbacks en el hilo principal. */
 interface DeviceTransport {
     val simulated: Boolean
+    val connectionTimeoutMs: Long get() = 5_000
     fun connect(receive: (String) -> Unit, disconnected: () -> Unit)
     fun send(frame: String)
     fun close()
@@ -122,7 +126,8 @@ class SimulatedArduinoTransport : DeviceTransport {
 class DeviceSynchronizer(
     private val updated: (DeviceState) -> Unit,
     private val input: (DeviceInput) -> Unit,
-    private val now: () -> Long = { System.nanoTime() / 1_000_000 }
+    private val now: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val telemetry: (JoystickReading) -> Unit = {}
 ) {
     var state = DeviceState(); private set
     var desired = DeviceSnapshot(); private set
@@ -151,7 +156,7 @@ class DeviceSynchronizer(
     fun set(value: DeviceSnapshot) {
         if (desired == value) return
         desired = value
-        if (state.connected) send()
+        if (state.connected && !state.pending) send()
     }
     private fun send() {
         val frame = DeviceProtocol.message("state").put("session", session).put("seq", ++sequence).put("state", desired.json()).toString()
@@ -173,6 +178,7 @@ class DeviceSynchronizer(
                 "ack" -> if (state.connected && o.getString("session") == session && DeviceProtocol.integer(o, "seq") == sequence) {
                     lastAckAt = now()
                     report(state.copy(confirmed = sent, pending = false, message = if (state.simulated) "Simulador sincronizado" else "Arduino sincronizado"))
+                    if (desired != sent) send()
                 }
                 "input" -> {
                     if (!state.connected || state.pending || o.getString("session") != session || DeviceProtocol.integer(o, "seq") != sequence) return
@@ -185,16 +191,27 @@ class DeviceSynchronizer(
                     lastEvent = event
                     if (desired.active) input(action)
                 }
+                "joystick" -> {
+                    if (!state.connected || state.pending || !desired.active || state.capabilities?.knob != true ||
+                        o.getString("session") != session || DeviceProtocol.integer(o, "seq") != sequence) return
+                    val x = DeviceProtocol.integer(o, "x"); val y = DeviceProtocol.integer(o, "y")
+                    require(x in 0..4095 && y in 0..4095)
+                    telemetry(JoystickReading(x.toInt(), y.toInt(), o.getBoolean("pressed")))
+                }
             }
         } catch (_: Exception) { /* Frame inválido: no modifica estado ni ejecuta acciones. */ }
     }
     fun checkTimeout() {
-        if ((state.pending || state.message == "Conectando…") && now() - sentAt >= 5000) disconnect("Sin confirmación del dispositivo. Reconecta para sincronizar.")
+        if ((state.pending && now() - sentAt >= 5000) ||
+            (state.message == "Conectando…" && now() - sentAt >= (transport?.connectionTimeoutMs ?: 5000))) disconnect("Sin confirmación del dispositivo. Reconecta para sincronizar.")
         else if (state.connected && !state.pending && now() - lastAckAt >= 2000) send()
     }
     private fun disconnect(message: String) {
         generation++; transport?.close(); sent = null
         report(DeviceState(simulated = state.simulated, message = message))
     }
-    fun close() { disconnect("Sin conexión") }
+    fun close(simulated: Boolean = state.simulated) {
+        generation++; transport?.close(); transport = null; sent = null
+        report(DeviceState(simulated = simulated, message = "Sin conexión"))
+    }
 }

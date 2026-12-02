@@ -4,8 +4,9 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 
-/** Lo único pendiente de elegir con el hardware: canal autenticado Wi-Fi/BLE/USB y sus permisos. */
+/** Canal de bytes autenticado; BleArduinoChannel implementa la conexión física. */
 interface ArduinoChannel {
+    val connectionTimeoutMs: Long get() = 5_000
     fun open(bytes: (ByteArray) -> Unit, disconnected: () -> Unit)
     fun write(bytes: ByteArray)
     fun close()
@@ -17,6 +18,7 @@ class FramedArduinoTransport(
     private val dispatch: (() -> Unit) -> Unit
 ) : DeviceTransport {
     override val simulated = false
+    override val connectionTimeoutMs get() = channel.connectionTimeoutMs
     private var generation = 0L
     private var active = false
     private val buffer = ByteArrayOutputStream()

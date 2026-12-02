@@ -1,9 +1,16 @@
-# Pokédex IoT — versión 0.11
+# Pokédex IoT — versión 0.12
+
+## Integración BLE de la Unidad 3
+
+La versión 0.12 incorpora búsqueda y vinculación Bluetooth LE con una UNO R4 WiFi, lecturas de un joystick, envío de fichas y volumen a una LCD 16×2 y reconexión con intentos limitados. El firmware utiliza el ESP32-S3 integrado como radio mediante ArduinoBLE. El reconocimiento y el servidor PC siguen comunicándose por HTTPS/Wi-Fi.
+
+Consultar [cableado, instalación y pruebas físicas](hardware/PokedexUnoR4/README.md), [el dibujo del montaje en protoboard](hardware/PokedexUnoR4/montaje-protoboard.png) y [el sketch UNO R4](hardware/PokedexUnoR4/PokedexUnoR4.ino). La fotografía identifica la LCD NDS1602A V2 de 16 pines en paralelo. El montaje utiliza una pantalla y un joystick insertados en la protoboard; la resistencia disponible de 10 kΩ limita mucho la retroiluminación. La compilación y las pruebas automatizadas no sustituyen la validación pendiente en la placa y teléfonos reales. Los informes y mockups de UA2 conservan la evidencia histórica de v0.11.
 
 App Android en **Kotlin + Jetpack Compose** y servidor local del PC también en **Kotlin/JVM**.
 
 ## Documentación de la entrega
 
+- [Validación de la integración BLE UA3](docs/Validacion_BLE_UA3.md): 38 pruebas de app, compilación Android/UNO R4 y límites de la verificación física.
 - **[Informe solo de mockups en PDF](docs/mockups/Informe_Mockups_Pokedex_IoT.pdf)**: diez pantallas, mapa de navegación e interacciones.
 - [Mockups y fuentes editables](docs/mockups/README.md).
 - [Informe de desarrollo y verificación](docs/Informe_Pokedex_UA2.pdf).
@@ -32,13 +39,13 @@ Estas imágenes son composiciones de diseño con datos de ejemplo. Documentan la
 - Fichas con deslizamiento lateral, tarjetas y lista compacta intercambiables; navegación inferior solo con iconos.
 - Vinculación por QR y conexión guardada con AES-GCM mediante Android Keystore.
 
-**Pendiente:** Arduino físico y validación completa en dos celulares reales. La clave de conexión al PC y la contraseña del usuario son distintas. El usuario confirmó un reconocimiento desde su celular; esto no valida la precisión de las 151 especies.
+**Pendiente:** comprobar el montaje de la LCD, cargar el firmware y validar el enlace BLE en la placa y dos celulares reales. La clave de conexión al PC y la contraseña del usuario son distintas. El usuario confirmó un reconocimiento desde su celular; esto no valida la precisión de las 151 especies. Esta integración no completa por sí sola toda la evaluación UA3: quedan la persistencia/sincronización offline exigida y las mediciones y evidencias físicas de la pauta.
 
 ## Conexión
 
 Celular → HTTPS por Wi-Fi → servidor Kotlin del PC → Ollama local → resultado → app.
 
-El reconocimiento funciona tanto con el switch activado como desactivado. El switch selecciona el transporte simulado o el punto de conexión del real. Mientras el dispositivo real no esté integrado, su modo muestra «sin conexión» y no envía comandos físicos. La app conserva el estado solicitado, pero solo muestra una salida confirmada del dispositivo cuando recibe su ACK.
+El reconocimiento funciona tanto con el switch activado como desactivado. El switch selecciona el simulador o la UNO R4 por BLE. En Ajustes, «Buscar Pokédex» permite elegir y vincular la placa; también está disponible antes del login para comprobar los ejes del joystick y enviar volumen a la LCD. La app conserva el estado solicitado, pero solo muestra una salida confirmada del dispositivo cuando recibe su ACK. Las acciones de navegación y reconocimiento requieren iniciar sesión.
 
 ## Iniciar el PC
 

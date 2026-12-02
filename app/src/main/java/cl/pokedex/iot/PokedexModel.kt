@@ -12,6 +12,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import org.json.JSONArray
 
@@ -21,20 +24,80 @@ class PokedexModel(application: Application) : AndroidViewModel(application) {
     var shared by mutableStateOf(DeviceSnapshot()); private set
     var device by mutableStateOf(DeviceState()); private set
     var deviceNavigation by mutableStateOf<String?>(null); private set
+    var joystick by mutableStateOf<JoystickReading?>(null); private set
+    var bleDevices by mutableStateOf(emptyList<BlePeripheral>()); private set
+    var bleStatus by mutableStateOf("Busca y selecciona tu Pokédex."); private set
+    var bleScanning by mutableStateOf(false); private set
+    private val blePrefs = application.getSharedPreferences("pokedex_ble", android.content.Context.MODE_PRIVATE)
+    var selectedBle by mutableStateOf(blePrefs.getString("address", null)?.let {
+        BlePeripheral(it, blePrefs.getString("name", "Pokédex BLE") ?: "Pokédex BLE")
+    }); private set
+    private var realRequested = false
+    private var foreground = false
+    private var reconnectJob: Job? = null
+    private val retryPolicy = BleRetryPolicy()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val simulator = SimulatedArduinoTransport()
-    private val deviceSync = DeviceSynchronizer({ device = it }, ::receiveDeviceInput)
+    private val deviceSync = DeviceSynchronizer(::deviceChanged, ::receiveDeviceInput, telemetry = { joystick = it })
+    private val bleScanner = PokedexBleScanner(application, { bleDevices = it }, { message, scanning -> bleStatus = message; bleScanning = scanning })
     private var speechCounter = 0L
     init { deviceSync.connect(simulator) }
     private fun synchronize(value: DeviceSnapshot) { shared = value; deviceSync.set(value) }
     fun consumeDeviceNavigation() { deviceNavigation = null }
     fun deviceForeground(active: Boolean) {
+        foreground = active
         synchronize(shared.copy(active = active, speech = 0))
-        if (!active) { deviceNavigation = null; announcementId = null }
+        if (!active) {
+            deviceNavigation = null; announcementId = null; stopBleScan()
+            reconnectJob?.cancel(); reconnectJob = null
+        } else if (realRequested && !device.connected && device.message != "Conectando…") reconnectDevice()
     }
     fun checkDevice() = deviceSync.checkTimeout()
     fun reconnectDevice() {
-        deviceSync.connect(if (device.simulated) simulator else UnavailableArduinoTransport())
+        reconnectJob?.cancel(); reconnectJob = null; retryPolicy.reset()
+        if (device.simulated) deviceSync.connect(simulator)
+        else selectedBle?.let { realRequested = true; openBle(it) }
         shared = deviceSync.desired
+    }
+    private fun deviceChanged(value: DeviceState) {
+        device = value
+        if (!value.connected) joystick = null
+        if (value.simulated) return
+        if (value.connected && !value.pending && value.confirmed != null) {
+            retryPolicy.reset(); bleStatus = "Pokédex conectada por BLE."
+        } else if (!value.connected && value.message != "Conectando…" && realRequested && foreground && reconnectJob == null) {
+            val wait = retryPolicy.nextDelay()
+            if (wait == null) { bleStatus = "Se agotaron los cinco intentos. Revisa la placa y pulsa Reintentar."; return }
+            bleStatus = "${bleStatus.substringBefore(" Reintento")} Reintento ${retryPolicy.attempts}/5 en ${wait / 1000} s."
+            reconnectJob = viewModelScope.launch {
+                delay(wait); reconnectJob = null
+                if (realRequested && foreground) selectedBle?.let(::openBle)
+            }
+        }
+    }
+    fun searchBle() {
+        if (device.simulated) mode(false)
+        bleScanner.start()
+    }
+    fun stopBleScan() { bleScanner.stop(); bleScanning = false }
+    fun blePermissionDenied() { bleStatus = "Permite Dispositivos cercanos (o Ubicación en Android antiguo) para conectar por BLE." }
+    fun connectBle(peripheral: BlePeripheral) {
+        if (!BlePermissions.granted(getApplication())) { blePermissionDenied(); return }
+        stopBleScan(); reconnectJob?.cancel(); reconnectJob = null; retryPolicy.reset()
+        selectedBle = peripheral
+        blePrefs.edit().putString("address", peripheral.address).putString("name", peripheral.name).apply()
+        realRequested = true; openBle(peripheral)
+    }
+    private fun openBle(peripheral: BlePeripheral) {
+        val channel = BleArduinoChannel(getApplication(), peripheral.address) { bleStatus = it }
+        deviceSync.connect(FramedArduinoTransport(channel) { action ->
+            if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
+        })
+        shared = deviceSync.desired
+    }
+    fun disconnectBle() {
+        realRequested = false; reconnectJob?.cancel(); reconnectJob = null; stopBleScan()
+        deviceSync.close(false); bleStatus = "Desconectado por ti. Pulsa Conectar para volver."
     }
     fun showEntry(id: Int) {
         val pokemon = Catalog.find(id) ?: return
@@ -257,7 +320,7 @@ class PokedexModel(application: Application) : AndroidViewModel(application) {
                     photo = null
                     requestSpeech(pokemon.id)
                     scanStatus = "El modelo identificó ${pokemon.name}. Guardado en tu Pokédex. Resultado del último fotograma analizado." +
-                        if (device.simulated) " Salida Arduino simulada." else " Arduino real sin conexión; resultado guardado en el PC."
+                        if (device.simulated) " Salida Arduino simulada." else if (device.connected) " Ficha enviada por BLE; esperando confirmación del dispositivo." else " Arduino sin conexión; resultado guardado en el PC."
                 }
                 "unknown" -> { recognizedId = null; scanStatus = "No identificado. Apunta a un solo Pokémon con buena iluminación." }
                 "outside_catalog" -> { recognizedId = null; scanStatus = "El modelo propone ${result.getString("name")}, pero no pertenece a los 151 originales de nuestro catálogo. No se guardó." }
@@ -283,7 +346,7 @@ class PokedexModel(application: Application) : AndroidViewModel(application) {
                 scanStatus = message; pcStatus = message; socialStatus = message
                 if (e is PcApiException && e.status == 401) {
                     loggedIn = false; session = ""; seen = emptySet(); cameraSeen = emptySet(); clearSocial(); authError = message
-                    synchronize(DeviceSnapshot()); deviceNavigation = null; photo = null; recognizedId = null; announcementId = null
+                    synchronize(DeviceSnapshot(active = foreground)); deviceNavigation = null; photo = null; recognizedId = null; announcementId = null
                 }
             } finally { if (version == requestVersion) working = false }
         }
@@ -324,11 +387,17 @@ class PokedexModel(application: Application) : AndroidViewModel(application) {
     }
     fun mode(simulated: Boolean) {
         stopSpeech()
-        deviceSync.connect(if (simulated) simulator else UnavailableArduinoTransport())
+        realRequested = false; reconnectJob?.cancel(); reconnectJob = null; retryPolicy.reset(); stopBleScan()
+        if (simulated) deviceSync.connect(simulator) else {
+            deviceSync.close(false); bleStatus = "Busca o conecta tu Pokédex BLE."
+        }
         shared = deviceSync.desired
     }
     fun led(enabled: Boolean) { synchronize(shared.copy(led = enabled)) }
-    override fun onCleared() { deviceSync.close(); super.onCleared() }
+    override fun onCleared() {
+        realRequested = false; reconnectJob?.cancel(); bleScanner.stop(); deviceSync.close()
+        mainHandler.removeCallbacksAndMessages(null); super.onCleared()
+    }
     fun logout() {
         val oldSession = session
         val settings = pc
@@ -340,7 +409,7 @@ class PokedexModel(application: Application) : AndroidViewModel(application) {
         stopLive()
         requestVersion++
         requestJob?.cancel(); working = false
-        loggedIn = false; authError = ""; synchronize(DeviceSnapshot()); deviceNavigation = null
+        loggedIn = false; authError = ""; synchronize(DeviceSnapshot(active = foreground)); deviceNavigation = null
         photo = null; recognizedId = null; announcementId = null; resultId = null
         pcStatus = "PC sin comprobar"
         scanStatus = "Inicia la cámara en vivo o selecciona una imagen."

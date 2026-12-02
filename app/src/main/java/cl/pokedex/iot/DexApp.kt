@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
                 background = DexLcd, surface = DexLcd, onSurface = DexInk, onBackground = DexInk,
                 surfaceVariant = Color(0xFFCAD9BA))) {
                 val model: PokedexModel = viewModel()
+                DeviceLifecycle(model)
                 if (model.loggedIn) PokedexApp(model, voice) else LoginScreen(model)
             }
         }
@@ -80,6 +81,25 @@ private fun Notice(text: String) {
 }
 
 @Composable
+private fun DeviceLifecycle(model: PokedexModel) {
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) { model.checkDevice(); delay(1000) }
+        }
+    }
+    DisposableEffect(owner) {
+        model.deviceForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) model.deviceForeground(true)
+            if (event == Lifecycle.Event.ON_STOP) model.deviceForeground(false)
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer); model.deviceForeground(false) }
+    }
+}
+
+@Composable
 private fun LoginScreen(model: PokedexModel) {
     var settings by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf(model.username) }
@@ -87,7 +107,11 @@ private fun LoginScreen(model: PokedexModel) {
     DexShell(if (settings) "Conexión" else "Acceso de entrenador",
         back = if (settings) ({ settings = false }) else null,
         settings = if (!settings) ({ settings = true }) else null) {
-        if (settings) Page { PcConfiguration(model) }
+        if (settings) Page {
+            PcConfiguration(model)
+            HorizontalDivider()
+            BleSettings(model)
+        }
         else Page {
             Spacer(Modifier.height(12.dp))
             Image(painterResource(R.drawable.ic_pokedex), null, Modifier.size(100.dp).align(Alignment.CenterHorizontally))
@@ -126,11 +150,6 @@ private fun PokedexApp(model: PokedexModel, voice: Voice) {
             while (isActive) { model.refreshFriends(quiet = true); delay(5_000) }
         }
     }
-    LaunchedEffect(owner) {
-        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (isActive) { model.checkDevice(); delay(1000) }
-        }
-    }
     LaunchedEffect(model.shared.volume, model.soundEnabled, model.shared.speech) {
         voice.volume(model.shared.volume)
         if (!model.soundEnabled || model.shared.speech == 0L) voice.stop()
@@ -151,13 +170,11 @@ private fun PokedexApp(model: PokedexModel, voice: Voice) {
         }
     }
     DisposableEffect(owner) {
-        model.deviceForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) model.deviceForeground(true)
-            if (event == Lifecycle.Event.ON_STOP) { model.stopLive(); model.deviceForeground(false); voice.stop() }
+            if (event == Lifecycle.Event.ON_STOP) { model.stopLive(); voice.stop() }
         }
         owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer); model.deviceForeground(false); voice.stop() }
+        onDispose { owner.lifecycle.removeObserver(observer); voice.stop() }
     }
     LaunchedEffect(model.resultId) {
         model.resultId?.let { id ->
@@ -171,7 +188,7 @@ private fun PokedexApp(model: PokedexModel, voice: Voice) {
         Triple("friends", "Amigos", R.drawable.ic_nav_friends))
     DexShell(title = when (route) { "collection" -> "Kanto / ${model.seen.size} de 151"; "scan" -> "Sensor óptico"; "friends" -> "Entrenadores"; "settings" -> "Ajustes"; else -> "Archivo de especie" },
         notificationCount = model.shared.notifications, activityLed = model.shared.led,
-        deviceStatus = if (!model.device.connected) "SIN ENLACE" else if (model.device.simulated) "SIM" else "ARDUINO",
+        deviceStatus = if (!model.device.connected) "SIN ENLACE" else if (model.device.simulated) "SIM" else "BLE",
         notifications = {
             voice.stop(); model.stopLive()
             nav.navigate("friends") { popUpTo(nav.graph.startDestinationId) { saveState = true }; launchSingleTop = true; restoreState = true }
@@ -485,7 +502,8 @@ private fun SettingsScreen(model: PokedexModel, voice: Voice, openDevice: () -> 
             Switch(model.device.simulated, { voice.stop(); model.mode(it) })
         }
         Notice(model.device.message)
-        Button(onClick = openDevice, modifier = Modifier.fillMaxWidth()) { Text(if (model.device.simulated) "Ver Arduino simulado" else "Ver Arduino") }
+        if (!model.device.simulated) BleSettings(model)
+        if (model.device.simulated) Button(onClick = openDevice, modifier = Modifier.fillMaxWidth()) { Text("Ver Arduino simulado") }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("LED virtual", Modifier.weight(1f))
             Switch(model.shared.led, model::led)
@@ -506,7 +524,7 @@ private fun SettingsScreen(model: PokedexModel, voice: Voice, openDevice: () -> 
         }
     }
     TextButton(onClick = { voice.stop(); model.logout() }) { Text("Cerrar sesión") }
-    Notice("POKÉDEX IoT · 0.11")
+    Notice("POKÉDEX IoT · 0.12 · BLE")
 }
 
 @Composable
