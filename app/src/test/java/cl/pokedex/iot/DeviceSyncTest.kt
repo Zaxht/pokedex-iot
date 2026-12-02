@@ -95,7 +95,7 @@ class DeviceSyncTest {
     @Test fun malformedUnknownAndUnsupportedInputsCannotChangeState() {
         val events = mutableListOf<DeviceInput>(); val wire = Wire(); val sync = DeviceSynchronizer({}, events::add)
         sync.connect(wire); wire.hello(DeviceCapabilities(true, false, true, true, false))
-        sync.set(sync.desired.copy(active = true)); wire.ack()
+        sync.set(sync.desired.copy(active = true)); wire.ack(); wire.ack()
         wire.receive("x".repeat(5000)); wire.receive("{}"); wire.receive("{\"v\":99,\"type\":\"hello\"}")
         wire.event(1, "DELETE_ACCOUNT"); wire.event(2, "LED", 2); wire.event(3, "SOUND", "1")
         wire.event(4, "VOLUME", 0.5); wire.event(5, "VOLUME", 42)
@@ -130,5 +130,43 @@ class DeviceSyncTest {
         assertEquals(hidden, DeviceSnapshot.read(hidden.json()))
         try { hidden.copy(name = "Mewtwo"); fail("Unknown species label leaked") } catch (_: IllegalArgumentException) { }
         try { hidden.copy(volume = 101); fail("Invalid knob") } catch (_: IllegalArgumentException) { }
+    }
+    @Test fun fastSliderChangesCoalesceUntilTheOutstandingStateIsApplied() {
+        val wire = Wire(); val sync = DeviceSynchronizer({}, {})
+        sync.connect(wire); wire.hello(); wire.ack()
+        sync.set(sync.desired.copy(volume = 0))
+        for (value in 1..100) sync.set(sync.desired.copy(volume = value))
+        assertEquals(2, wire.sent.size)
+        wire.ack()
+        assertEquals(3, wire.sent.size)
+        assertEquals(100, wire.sent.last().getJSONObject("state").getInt("volume"))
+        assertTrue(sync.state.pending)
+        wire.ack(); assertEquals(100, sync.state.confirmed!!.volume)
+    }
+    @Test fun joystickTelemetryRequiresCurrentSessionAndValidAnalogValues() {
+        val samples = mutableListOf<JoystickReading>(); val wire = Wire()
+        val sync = DeviceSynchronizer({}, {}, telemetry = samples::add)
+        sync.set(DeviceSnapshot(active = true)); sync.connect(wire); wire.hello(); wire.ack()
+        val frame = wire.sent.last()
+        val reading = DeviceProtocol.message("joystick").put("session", frame.getString("session"))
+            .put("seq", frame.getLong("seq")).put("x", 0).put("y", 4095).put("pressed", true)
+        wire.receive(reading.toString()); assertEquals(listOf(JoystickReading(0,4095,true)), samples)
+        wire.receive(reading.put("x", 0.5).toString())
+        wire.receive(reading.put("x", 4096).toString())
+        wire.receive(reading.put("x", 100).put("session", "old").toString())
+        assertEquals(1, samples.size)
+    }
+    @Test fun realPairingHasTimeToCompleteButAppliedStatesStillTimeOut() {
+        var time = 0L
+        val channel = object : ArduinoChannel {
+            override val connectionTimeoutMs = 90000L
+            override fun open(bytes: (ByteArray) -> Unit, disconnected: () -> Unit) = Unit
+            override fun write(bytes: ByteArray) = Unit
+            override fun close() = Unit
+        }
+        val sync = DeviceSynchronizer({}, {}, { time })
+        sync.connect(FramedArduinoTransport(channel) { it() })
+        time = 30000; sync.checkTimeout(); assertEquals("Conectando…", sync.state.message)
+        time = 90000; sync.checkTimeout(); assertTrue(sync.state.message.startsWith("Sin confirmación"))
     }
 }
